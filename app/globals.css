@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ivory: #F5F0E8;
+  --color-burgundy: #6B1A2A;
+  --color-burgundy-dark: #4A1019;
+  --color-gold: #B8860B;
+  --color-gold-light: #D4AF37;
+  --color-gold-pale: #F0E6B2;
+  --color-charcoal: #1C1C1E;
+  --color-charcoal-soft: #3A3A3C;
+
+  --font-display: 'Playfair Display', serif;
+  --font-body: 'Inter', sans-serif;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-ivory);
+    color: var(--color-charcoal);
+    font-family: var(--font-body);
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+  }
+}
+
+/* Luxury Hospitality UI utilities */
+@layer utilities {
+  .btn-primary {
+    @apply bg-burgundy text-gold-pale px-6 py-3 font-semibold tracking-wide transition-all duration-200 hover:bg-burgundy-dark shadow-md;
+  }
+  
+  .btn-outline {
+    @apply border-2 border-gold text-burgundy px-6 py-3 font-semibold tracking-wide transition-all duration-200 hover:bg-gold-pale;
+  }
+
+  .card-luxury {
+    @apply bg-white border border-gold-light/30 shadow-[0_4px_20px_-4px_rgba(107,26,42,0.1)] rounded-sm;
+  }
+}

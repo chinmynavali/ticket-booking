@@ -1,0 +1,51 @@
+services:
+  # ─── PostgreSQL Database ──────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: ticket-booking-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ticket_booking
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ticket_booking"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ─── Next.js Application ──────────────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ticket-booking-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/ticket_booking
+      NEXTAUTH_SECRET: dev-secret-change-in-production-32chars!!
+      NEXTAUTH_URL: http://localhost:3000
+      CRON_SECRET: dev-cron-secret-change-in-production
+      SEAT_HOLD_TTL_MINUTES: 10
+      WAITLIST_OFFER_TTL_MINUTES: 15
+      EMAIL_PROVIDER: mock
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_WS_URL: http://localhost:3000
+      NODE_ENV: production
+      PORT: 3000
+    env_file:
+      - .env.docker
+
+volumes:
+  postgres_data:
+    name: ticket-booking-postgres-data

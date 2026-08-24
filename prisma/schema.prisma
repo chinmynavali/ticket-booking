@@ -1,0 +1,355 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Role {
+  CUSTOMER
+  ORGANISER
+  ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+}
+
+enum EventType {
+  MOVIE
+  CONCERT
+  SPORTS
+  THEATRE
+  OTHER
+}
+
+enum ShowSeatStatus {
+  AVAILABLE
+  HELD
+  BOOKED
+}
+
+enum HoldStatus {
+  ACTIVE
+  EXPIRED
+  CONSUMED
+  RELEASED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+}
+
+enum WaitlistEntryStatus {
+  WAITING
+  OFFERED
+  BOOKED
+  EXPIRED
+  CANCELLED
+}
+
+enum WaitlistOfferStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+}
+
+enum EmailLogStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role     @default(CUSTOMER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  events         Event[]
+  seatHolds      SeatHold[]
+  bookings       Booking[]
+  waitlistEntries WaitlistEntry[]
+  emailLogs      EmailLog[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model Venue {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  address     String
+  city        String
+  imageUrl    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  seats          Seat[]
+  seatCategories SeatCategory[]
+  events         Event[]
+
+  @@map("venues")
+}
+
+model SeatCategory {
+  id       String @id @default(cuid())
+  venueId  String
+  name     String // e.g. "VIP", "Premium", "Standard"
+  color    String // hex color for display
+  sortOrder Int   @default(0)
+
+  // Relations
+  venue            Venue              @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  seats            Seat[]
+  eventSeatCategories EventSeatCategory[]
+  waitlistEntries  WaitlistEntry[]
+
+  @@index([venueId])
+  @@map("seat_categories")
+}
+
+model Seat {
+  id         String @id @default(cuid())
+  venueId    String
+  categoryId String
+  row        String // e.g. "A", "B"
+  number     Int    // e.g. 1, 2, 3
+  label      String // computed: "A1", "A2" — stored for fast display
+
+  // Relations
+  venue     Venue        @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  category  SeatCategory @relation(fields: [categoryId], references: [id])
+  showSeats ShowSeat[]
+
+  @@unique([venueId, row, number])
+  @@index([venueId])
+  @@index([categoryId])
+  @@map("seats")
+}
+
+model Event {
+  id          String      @id @default(cuid())
+  venueId     String
+  organiserId String
+  title       String
+  description String?
+  type        EventType
+  status      EventStatus @default(DRAFT)
+  date        DateTime    // show date/time
+  doorTime    DateTime?   // optional door-open time
+  imageUrl    String?
+  totalSeats  Int         @default(0) // denormalized for fast listing
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  // Relations
+  venue              Venue               @relation(fields: [venueId], references: [id])
+  organiser          User                @relation(fields: [organiserId], references: [id])
+  showSeats          ShowSeat[]
+  eventSeatCategories EventSeatCategory[]
+  bookings           Booking[]
+  waitlistEntries    WaitlistEntry[]
+
+  @@index([status])
+  @@index([date])
+  @@index([organiserId])
+  @@index([venueId])
+  @@map("events")
+}
+
+// Per-event pricing by category
+model EventSeatCategory {
+  id         String @id @default(cuid())
+  eventId    String
+  categoryId String
+  price      Decimal @db.Decimal(10, 2)
+
+  event    Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  category SeatCategory @relation(fields: [categoryId], references: [id])
+
+  @@unique([eventId, categoryId])
+  @@index([eventId])
+  @@map("event_seat_categories")
+}
+
+// Per-show instance of a seat — the actual bookable unit
+// CRITICAL: This is separate from Seat (static venue layout)
+// status is denormalized for fast seat-map queries (avoid joins on every poll/push)
+model ShowSeat {
+  id      String         @id @default(cuid())
+  eventId String
+  seatId  String
+  status  ShowSeatStatus @default(AVAILABLE)
+
+  // Relations
+  event        Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  seat         Seat           @relation(fields: [seatId], references: [id])
+  seatHolds    SeatHold[]
+  bookingSeat  BookingSeat?
+  waitlistOffers WaitlistOffer[]
+
+  @@unique([eventId, seatId])
+  // Critical indexes for seat-map queries
+  @@index([eventId, status])
+  @@index([eventId])
+  @@map("show_seats")
+}
+
+// CONCURRENCY-CRITICAL: A hold reserves a seat for a limited time
+// Partial unique index (active hold per seat) enforced via raw SQL migration
+model SeatHold {
+  id          String     @id @default(cuid())
+  userId      String
+  showSeatId  String
+  status      HoldStatus @default(ACTIVE)
+  expiresAt   DateTime
+  createdAt   DateTime   @default(now())
+
+  user     User     @relation(fields: [userId], references: [id])
+  showSeat ShowSeat @relation(fields: [showSeatId], references: [id])
+
+  @@index([status, expiresAt]) // for cron expiry query
+  @@index([userId])
+  @@index([showSeatId])
+  @@map("seat_holds")
+}
+
+model Booking {
+  id          String        @id @default(cuid())
+  userId      String
+  eventId     String
+  status      BookingStatus @default(PENDING)
+  totalAmount Decimal       @db.Decimal(10, 2)
+  reference   String        @unique @default(cuid()) // human-friendly booking ref
+  qrCode      String?       // base64 QR image
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id])
+  event        Event         @relation(fields: [eventId], references: [id])
+  bookingSeats BookingSeat[]
+  tickets      Ticket[]
+  cancellation Cancellation?
+
+  @@index([userId])
+  @@index([eventId])
+  @@index([status])
+  @@map("bookings")
+}
+
+// Junction table: exactly which ShowSeats belong to a Booking
+// CRITICAL unique constraint: prevents double-booking at DB level
+model BookingSeat {
+  id         String @id @default(cuid())
+  bookingId  String
+  showSeatId String @unique // ← DB-level double-booking prevention
+
+  booking  Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  showSeat ShowSeat @relation(fields: [showSeatId], references: [id])
+
+  @@index([bookingId])
+  @@map("booking_seats")
+}
+
+model Ticket {
+  id        String   @id @default(cuid())
+  bookingId String
+  qrCode    String   // base64 QR for this specific ticket
+  issuedAt  DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@map("tickets")
+}
+
+model Cancellation {
+  id           String   @id @default(cuid())
+  bookingId    String   @unique
+  reason       String?
+  refundAmount Decimal  @db.Decimal(10, 2)
+  createdAt    DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+
+  @@map("cancellations")
+}
+
+// Waitlist queue — FIFO per (eventId, categoryId)
+// Partial unique index: at most one WAITING entry per (userId, eventId, categoryId)
+model WaitlistEntry {
+  id         String              @id @default(cuid())
+  userId     String
+  eventId    String
+  categoryId String
+  status     WaitlistEntryStatus @default(WAITING)
+  createdAt  DateTime            @default(now()) // used for FIFO ordering
+  updatedAt  DateTime            @updatedAt
+
+  user     User           @relation(fields: [userId], references: [id])
+  event    Event          @relation(fields: [eventId], references: [id])
+  category SeatCategory   @relation(fields: [categoryId], references: [id])
+  offers   WaitlistOffer[]
+
+  @@index([eventId, categoryId, status]) // for FIFO assignment queries
+  @@index([userId])
+  @@map("waitlist_entries")
+}
+
+// Time-limited offer sent to a waitlisted customer
+// Token must be cryptographically random and single-use
+model WaitlistOffer {
+  id               String              @id @default(cuid())
+  waitlistEntryId  String
+  showSeatId       String
+  token            String              @unique // 32-byte cryptographic random hex
+  expiresAt        DateTime
+  status           WaitlistOfferStatus @default(PENDING)
+  createdAt        DateTime            @default(now())
+
+  waitlistEntry WaitlistEntry @relation(fields: [waitlistEntryId], references: [id])
+  showSeat      ShowSeat      @relation(fields: [showSeatId], references: [id])
+
+  @@index([status, expiresAt]) // for cron expiry query
+  @@index([waitlistEntryId])
+  @@map("waitlist_offers")
+}
+
+// Audit log for all email sends
+model EmailLog {
+  id        String         @id @default(cuid())
+  userId    String?
+  type      String         // e.g. "BOOKING_CONFIRMATION", "WAITLIST_OFFER"
+  to        String
+  subject   String
+  body      String?        // stored for mock/dev mode inspection
+  status    EmailLogStatus @default(QUEUED)
+  error     String?
+  createdAt DateTime       @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@map("email_logs")
+}
